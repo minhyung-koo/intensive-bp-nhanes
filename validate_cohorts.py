@@ -1,10 +1,15 @@
-"""Independently verify Step 2 cohort flags and the Step 3 cohort exports."""
+"""Validate the NHANES merged master, derived data, and cohort exports."""
 
 import argparse
 import csv
+import json
 import math
 import re
 import statistics
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from shutil import copytree
 from collections import Counter, defaultdict
 from itertools import zip_longest
 from pathlib import Path
@@ -63,7 +68,121 @@ def logical(r, key):
     return {'True': True, 'False': False, '': None}[r[key]]
 
 
+def preserved_value(original, derived):
+    # Pandas can round a serialized survey weight by a floating-point ulp.
+    if original == derived:
+        return True
+    try:
+        return math.isclose(float(original), float(derived), rel_tol=1e-12)
+    except (TypeError, ValueError):
+        return False
+
+
+def validate_step1(master_path, medications_path, dictionary_path):
+    """Reconcile participant and cycle keys across the three Step 1 outputs."""
+    records_by_person = defaultdict(list)
+    with medications_path.open(encoding="utf-8-sig", newline="") as source:
+        for row in csv.DictReader(source):
+            key = (row.pop("SEQN"), row.pop("survey_cycle"))
+            records_by_person[key].append(row)
+    medication_rows = sum(map(len, records_by_person.values()))
+
+    cycles = Counter()
+    seen = set()
+    with master_path.open(encoding="utf-8-sig", newline="") as source:
+        for row in csv.DictReader(source):
+            seqn, cycle = row["SEQN"], row["survey_cycle"]
+            if not seqn or seqn in seen or cycle not in ("2013-2014", "2015-2016", "2017-March2020"):
+                raise ValueError(f"Invalid Step 1 participant or cycle key: {seqn!r}, {cycle!r}")
+            seen.add(seqn)
+            cycles[cycle] += 1
+            records = records_by_person.pop((seqn, cycle), [])
+            embedded = json.loads(row["rx_records_json"]) if row["rx_records_json"] else []
+            for original, saved in zip_longest(records, embedded):
+                if original is None or saved is None or original.keys() != saved.keys():
+                    raise ValueError(f"Step 1 prescription row count or fields differ for SEQN {seqn}")
+                for field, value in saved.items():
+                    expected = original[field]
+                    matches = (
+                        preserved_value(expected, value)
+                        if isinstance(value, (int, float))
+                        else expected == (value if value is not None else "")
+                    )
+                    if not matches:
+                        raise ValueError(f"Step 1 prescription field {field} differs for SEQN {seqn}")
+    if not seen or not medication_rows or records_by_person:
+        raise ValueError("Step 1 inputs are empty or prescriptions have unmatched participant/cycle keys.")
+
+    with dictionary_path.open(encoding="utf-8-sig", newline="") as source:
+        drug_ids = [row["RXDDRGID"] for row in csv.DictReader(source)]
+    if not drug_ids or "" in drug_ids or len(set(drug_ids)) != len(drug_ids):
+        raise ValueError("Step 1 drug dictionary contains missing or duplicate product IDs.")
+    print(f"Step 1 cross-file audit: {len(seen):,} participants, {medication_rows:,} prescription rows, "
+          f"{len(drug_ids):,} drug IDs, cycle counts {dict(cycles)}")
+
+
+def validate_export(derived_path, export_path, expected_ids):
+    """Compare independently verified membership, order, schema, and all values."""
+    with (
+        derived_path.open(encoding="utf-8-sig", newline="") as source,
+        export_path.open(encoding="utf-8-sig", newline="") as output,
+    ):
+        master, exported = csv.DictReader(source), csv.DictReader(output)
+        if master.fieldnames != exported.fieldnames:
+            raise ValueError(f"{export_path.name}: exported columns differ from the derived master.")
+        expected = (row for row in master if row["SEQN"] in expected_ids)
+        for row_number, (original, saved) in enumerate(zip_longest(expected, exported), 2):
+            if original != saved:
+                raise ValueError(f"{export_path.name}: unexpected row order, membership, or values at row {row_number}.")
+    print(f"{export_path.name}: {len(expected_ids):,} rows, exact schema, order and field values")
+
+
+def compare_rebuild(actual, rebuilt):
+    with (
+        actual.open(encoding="utf-8-sig", newline="") as source,
+        rebuilt.open(encoding="utf-8-sig", newline="") as output,
+    ):
+        for row_number, (original, saved) in enumerate(zip_longest(csv.reader(source), csv.reader(output)), 1):
+            if original != saved:
+                raise ValueError(f"{actual.name}: rebuild differs at CSV row {row_number}.")
+    print(f"Exact rebuild match: {actual.name}")
+
+
+def rebuild_steps(args):
+    """Replay Steps 1 and 2 against cached XPT inputs in a temporary workspace."""
+    scripts = Path(__file__).resolve().parent
+    with TemporaryDirectory(prefix="nhanes-audit-") as temp:
+        work = Path(temp)
+        data = work / "nhanes_data"
+        copytree(args.raw_xpt_dir, data / "raw_xpt")
+        # A missing cached input must fail the offline check instead of downloading.
+        offline_step1 = (
+            "import runpy, sys; from unittest.mock import patch; "
+            "p = patch('requests.sessions.Session.request', "
+            "side_effect=RuntimeError('Missing cached NHANES XPT input')); "
+            "p.start(); runpy.run_path(sys.argv[1], run_name='__main__')"
+        )
+        subprocess.run([sys.executable, "-c", offline_step1, str(scripts / "step1_build_nhanes_master.py")],
+                       cwd=work, check=True, stdout=subprocess.DEVNULL)
+        for actual, filename in (
+            (args.master, "nhanes_master.csv"),
+            (args.medications, "nhanes_medications_raw.csv"),
+            (args.drug_dictionary, "nhanes_drug_dictionary.csv"),
+        ):
+            compare_rebuild(actual, data / filename)
+
+        subprocess.run(
+            [sys.executable, str(scripts / "step2_build_nhanes_master_derived.py"),
+             "--master", str(args.master.resolve()), "--medications", str(args.medications.resolve()),
+             "--drug-dictionary", str(args.drug_dictionary.resolve()),
+             "--output", str(data / "nhanes_master_derived.csv")],
+            cwd=work, check=True, stdout=subprocess.DEVNULL,
+        )
+        compare_rebuild(args.derived, data / "nhanes_master_derived.csv")
+
+
 def audit(args):
+    validate_step1(args.master, args.medications, args.drug_dictionary)
     stats = defaultdict(Counter)
     errors = defaultdict(list)
     ids = defaultdict(set)
@@ -82,10 +201,20 @@ def audit(args):
 
     with args.master.open(encoding="utf-8-sig", newline="") as f, \
             args.derived.open(encoding="utf-8-sig", newline="") as g:
-        for r, d in zip_longest(csv.DictReader(f), csv.DictReader(g)):
+        master, derived = csv.DictReader(f), csv.DictReader(g)
+        raw_columns = master.fieldnames or []
+        derived_columns = derived.fieldnames or []
+        if not raw_columns or derived_columns[:len(raw_columns)] != raw_columns:
+            raise ValueError("Step 2 did not preserve the raw column names and order.")
+        if len(set(derived_columns)) != len(derived_columns) or len(derived_columns) <= len(raw_columns):
+            raise ValueError("Step 2 has duplicate columns or no derived columns.")
+        for r, d in zip_longest(master, derived):
             if r is None or d is None or (r["SEQN"], r["survey_cycle"]) != (d["SEQN"], d["survey_cycle"]):
                 raise ValueError("Raw and derived masters differ in participant IDs, cycles, or row order.")
             sid, cycle = r['SEQN'], r['survey_cycle']
+            for column in raw_columns:
+                if not preserved_value(r[column], d[column]):
+                    raise ValueError(f"Step 2 changed raw field {column} for SEQN {sid}.")
             if not sid or sid in ids["master"]:
                 raise ValueError(f"Missing or duplicate participant ID in raw master: {sid!r}")
             ids['master'].add(sid)
@@ -118,6 +247,9 @@ def audit(args):
             weight = w1 if w1 is not None else w2
             weight = 0.0 if weight is not None and abs(weight)<1e-60 else weight
             check('weight',number('weight_fasting_raw',d),weight,sid)
+            cycle_years = 3.2 if late else 2
+            pooled_weight = None if weight is None else weight * cycle_years / 7.2
+            check("weight_fasting_7p2", number("weight_fasting_7p2", d), pooled_weight, sid)
             age, sex, preg = number('RIDAGEYR'),number('RIAGENDR'),number('RIDEXPRG')
             study = all_required(cmp(age,18), number('RIDSTATR')==2, sbp is not None, dbp is not None,
                         None if weight is None else weight>0, preg!=1)
@@ -186,17 +318,9 @@ def audit(args):
     if not ids["master"]:
         raise ValueError("The raw master contains no participant rows.")
 
-    export_errors = 0
+    print(f"Step 2 raw field check: {len(ids['master']):,} rows and {len(raw_columns)} raw columns preserved.")
     for path, flag in ((args.primary, "primary_cohort"), (args.secondary, "secondary_cohort_no_sbp_floor")):
-        with path.open(encoding="utf-8-sig", newline="") as cohort_file:
-            exported = [row["SEQN"] for row in csv.DictReader(cohort_file)]
-        unique_ids = set(exported)
-        duplicates = len(exported) - len(unique_ids)
-        missing = len(ids[flag] - unique_ids)
-        unexpected = len(unique_ids - ids[flag])
-        export_errors += duplicates + missing + unexpected
-        print(f"{flag} export: {len(exported):,} rows, {duplicates} duplicates, "
-              f"{missing} missing IDs, {unexpected} unexpected IDs")
+        validate_export(args.derived, path, ids[flag])
 
     outside_primary = len(ids["secondary_cohort_no_sbp_floor"] - ids["primary_cohort"])
     print(f"Secondary participants outside primary: {outside_primary}")
@@ -206,7 +330,7 @@ def audit(args):
     for key, examples in errors.items():
         print(f"{key} mismatch examples (SEQN, stored, recalculated): {examples[:3]}")
 
-    return 1 if errors or export_errors or outside_primary else 0
+    return 1 if errors or outside_primary else 0
 
 
 def main():
@@ -220,7 +344,16 @@ def main():
         ("secondary", "secondary_cohort.csv"),
     ):
         parser.add_argument(f"--{option}", type=Path, default=Path("nhanes_data") / filename)
-    return audit(parser.parse_args())
+    parser.add_argument("--rebuild", action="store_true", help="Replay Steps 1 and 2 with local XPT files.")
+    parser.add_argument("--raw-xpt-dir", type=Path, default=Path("nhanes_data/raw_xpt"))
+    args = parser.parse_args()
+    try:
+        result = audit(args)
+        if result == 0 and args.rebuild:
+            rebuild_steps(args)
+        return result
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"Validation failed: {error}\n")
 
 
 if __name__ == "__main__":
