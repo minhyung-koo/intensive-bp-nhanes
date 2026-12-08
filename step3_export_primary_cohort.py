@@ -39,7 +39,7 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     output = args.output or Path(f"{args.cohort}_cohort.csv")
-    # Use the existing SBP-restricted secondary definition from Step 2.
-    flag = "secondary_cohort_draft" if args.cohort == "secondary" else "primary_cohort"
+    # Export the full PREVENT-defined subgroup across observed SBP levels.
+    flag = "secondary_cohort_no_sbp_floor" if args.cohort == "secondary" else "primary_cohort"
     count = export_cohort(args.input, output, flag)
     print(f"Wrote {count:,} participants to {output}")

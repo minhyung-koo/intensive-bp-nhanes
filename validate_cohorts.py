@@ -174,8 +174,10 @@ def audit(args):
                 stats['study_prevent_status'][status]+=1
             if primary:
                 stats['primary_prevent_status'][status]+=1
-                if primary_sbp_ge120 and htn is True and age_valid is True and cvd is False:
-                    stats['prescreen_sbp_ge120_prevent_status'][status]+=1
+                if htn is True and age_valid is True and cvd is False:
+                    stats["prescreen_secondary_prevent_status"][status] += 1
+                    if primary_sbp_ge120:
+                        stats["prescreen_sbp_ge120_prevent_status"][status] += 1
             if primary and sbp==120: stats['exact_120']['primary']+=1
             if secondary and sbp==120: stats['exact_120']['secondary']+=1
             if primary and htn and p is not None and 7.4<=p<=7.6:
@@ -185,7 +187,7 @@ def audit(args):
         raise ValueError("The raw master contains no participant rows.")
 
     export_errors = 0
-    for path, flag in ((args.primary, "primary_cohort"), (args.secondary, "secondary_cohort_draft")):
+    for path, flag in ((args.primary, "primary_cohort"), (args.secondary, "secondary_cohort_no_sbp_floor")):
         with path.open(encoding="utf-8-sig", newline="") as cohort_file:
             exported = [row["SEQN"] for row in csv.DictReader(cohort_file)]
         unique_ids = set(exported)
@@ -196,7 +198,7 @@ def audit(args):
         print(f"{flag} export: {len(exported):,} rows, {duplicates} duplicates, "
               f"{missing} missing IDs, {unexpected} unexpected IDs")
 
-    outside_primary = len(ids["secondary_cohort_draft"] - ids["primary_cohort"])
+    outside_primary = len(ids["secondary_cohort_no_sbp_floor"] - ids["primary_cohort"])
     print(f"Secondary participants outside primary: {outside_primary}")
     for key, result in stats.items():
         counts = ", ".join(f"{label}={value:,}" for label, value in result.items())
