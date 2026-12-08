@@ -281,7 +281,10 @@ def derive_observed(raw, d):
     d["study_population"] = (compare(age, "ge", 18) & raw["RIDSTATR"].eq(2)
                              & d["n_sbp"].gt(0) & d["n_dbp"].gt(0)
                              & compare(d["weight_fasting_raw"], "gt", 0) & ~pregnancy.eq(1))
-    d["primary_cohort"] = d["study_population"] & compare(d["sbp_mean"], "ge", 120)
+    # The main denominator includes all adults in the fasting analysis sample.
+    d["primary_cohort"] = d["study_population"]
+    d["hypertension_cohort"] = d["primary_cohort"] & d["hypertension"]
+    d["primary_cohort_sbp_ge120"] = d["primary_cohort"] & compare(d["sbp_mean"], "ge", 120)
 
 
 def derive_kidney(raw, d):

@@ -121,7 +121,8 @@ def audit(args):
             age, sex, preg = number('RIDAGEYR'),number('RIAGENDR'),number('RIDEXPRG')
             study = all_required(cmp(age,18), number('RIDSTATR')==2, sbp is not None, dbp is not None,
                         None if weight is None else weight>0, preg!=1)
-            primary = all_required(study,cmp(sbp,120))
+            primary = study
+            primary_sbp_ge120 = all_required(study, cmp(sbp, 120))
             rx = yn('BPQ__BPQ050A')
             if number('BPQ__BPQ050A') is None and (number('BPQ__BPQ040A')==2 or number('BPQ__BPQ020')==2):
                 rx = False
@@ -160,6 +161,8 @@ def audit(args):
             eligible_no_floor = all_required(study,htn,age_valid,None if cvd is None else not cvd,cmp(p,7.5))
             secondary = all_required(eligible_no_floor,cmp(sbp,120))
             for key,expected in [('study_population',study),('primary_cohort',primary),
+                 ('hypertension_cohort', all_required(primary, htn)),
+                 ('primary_cohort_sbp_ge120', primary_sbp_ge120),
                  ('secondary_cohort_no_sbp_floor',eligible_no_floor),('secondary_cohort_draft',secondary)]:
                 observed = logical(d,key)
                 check(key,observed,expected,sid)
@@ -171,8 +174,8 @@ def audit(args):
                 stats['study_prevent_status'][status]+=1
             if primary:
                 stats['primary_prevent_status'][status]+=1
-                if htn is True and age_valid is True and cvd is False:
-                    stats['prescreen_secondary_prevent_status'][status]+=1
+                if primary_sbp_ge120 and htn is True and age_valid is True and cvd is False:
+                    stats['prescreen_sbp_ge120_prevent_status'][status]+=1
             if primary and sbp==120: stats['exact_120']['primary']+=1
             if secondary and sbp==120: stats['exact_120']['secondary']+=1
             if primary and htn and p is not None and 7.4<=p<=7.6:
