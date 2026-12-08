@@ -10,6 +10,8 @@ Use Python 3.10 or later. Run the commands from the repository root. Step 1 requ
 python -m pip install pandas numpy requests
 python step1_build_nhanes_master.py
 python step2_build_nhanes_master_derived.py --master nhanes_data/nhanes_master.csv --medications nhanes_data/nhanes_medications_raw.csv --drug-dictionary nhanes_data/nhanes_drug_dictionary.csv --output nhanes_data/nhanes_master_derived.csv
+python step3_export_primary_cohort.py --input nhanes_data/nhanes_master_derived.csv --output nhanes_data/primary_cohort.csv
+python step3_export_primary_cohort.py --cohort secondary --input nhanes_data/nhanes_master_derived.csv --output nhanes_data/secondary_cohort.csv
 ```
 
 ## Step 1 — Build the NHANES master
@@ -33,6 +35,17 @@ Downloaded XPT files are cached in `nhanes_data/raw_xpt/`.
 - Map prescriptions to products, unique active ingredients, and medication classes. Preserve incomplete mapping flags.
 - Derive diabetes, cardiovascular disease, smoking, kidney measures, Framingham and PREVENT risk scores, and cohort flags. Retain pooled fasting weights and original survey strata and PSU identifiers.
 - Preserve participant order, original columns, and missing values.
+
+## Step 3 — Export the analysis cohorts
+
+[`step3_export_primary_cohort.py`](step3_export_primary_cohort.py) exports rows with a confirmed cohort flag and preserves every column, survey design variable, and missing value.
+
+| Output | Step 2 flag |
+| --- | --- |
+| `primary_cohort.csv` | `primary_cohort` |
+| `secondary_cohort.csv` | `secondary_cohort_draft` |
+
+The secondary cohort requires a valid 10-year PREVENT-CVD score of at least 7.5% and mean SBP of at least 120 mmHg. Participants without a calculable score are excluded from this cohort at export. Downstream trial eligibility results retain indeterminate cases within each cohort.
 
 ## Validation snapshot
 
