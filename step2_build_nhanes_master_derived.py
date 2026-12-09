@@ -263,14 +263,10 @@ def derive_observed(raw, d):
     ever_smoked = yes_no(raw["SMQ__SMQ020"])
     d["current_smoker"] = ever_smoked & yes_no(raw["SMQ__SMQ040"], yes=(1, 2), no=(3,))
 
-    fasting = raw["TRIGLY__WTSAF2YR"].where(~late, raw["TRIGLY__WTSAFPRP"])
-    fasting_glu = raw["GLU__WTSAF2YR"].where(~late, raw["GLU__WTSAFPRP"])
-    both = fasting.notna() & fasting_glu.notna()
-    if not np.isclose(fasting[both], fasting_glu[both], rtol=1e-8, atol=1e-60).all():
-        raise ValueError("GLU와 TRIGLY에 공통으로 있는 공복 가중치가 서로 다릅니다.")
-    fasting = fasting.combine_first(fasting_glu)
-    d["weight_fasting_raw"] = fasting.mask(fasting.abs().lt(1e-60), 0)
-    d["weight_fasting_7p2"] = d["weight_fasting_raw"] * raw["survey_cycle"].map(CYCLES) / sum(CYCLES.values())
+    # DEMO의 MEC 가중치를 조사 기간(2년 또는 3.2년) 비율로 통합합니다.
+    mec = raw["WTMEC2YR"].where(~late, raw["WTMECPRP"])
+    d["weight_mec_raw"] = mec.mask(mec.abs().lt(1e-60), 0).where(np.isfinite(mec))
+    d["weight_mec_7p2"] = d["weight_mec_raw"] * raw["survey_cycle"].map(CYCLES) / sum(CYCLES.values())
 
     pregnancy = raw["RIDEXPRG"]
     in_universe = d["female"] & compare(age, "ge", 20) & compare(age, "le", 44)
@@ -280,8 +276,8 @@ def derive_observed(raw, d):
     )
     d["study_population"] = (compare(age, "ge", 18) & raw["RIDSTATR"].eq(2)
                              & d["n_sbp"].gt(0) & d["n_dbp"].gt(0)
-                             & compare(d["weight_fasting_raw"], "gt", 0) & ~pregnancy.eq(1))
-    # The main denominator includes all adults in the fasting analysis sample.
+                             & compare(d["weight_mec_raw"], "gt", 0) & ~pregnancy.eq(1))
+    # Primary includes all analytic MEC adults, across the observed SBP range.
     d["primary_cohort"] = d["study_population"]
     d["hypertension_cohort"] = d["primary_cohort"] & d["hypertension"]
     d["primary_cohort_sbp_ge120"] = d["primary_cohort"] & compare(d["sbp_mean"], "ge", 120)

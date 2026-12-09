@@ -186,6 +186,8 @@ def audit(args):
     stats = defaultdict(Counter)
     errors = defaultdict(list)
     ids = defaultdict(set)
+    strata_cycles = defaultdict(set)
+    strata_psus = defaultdict(set)
     max_error = Counter()
     statin_yes = statin_participants(args.medications, args.drug_dictionary)
 
@@ -240,16 +242,19 @@ def audit(args):
                 check(measure, number(measure+'_mean',d), value,sid)
                 check('n_'+measure, number('n_'+measure,d), len(valid),sid)
             sbp, dbp = bp
-            weight_key = 'WTSAFPRP' if late else 'WTSAF2YR'
-            w1,w2 = [number(f'{prefix}__{weight_key}') for prefix in ('TRIGLY','GLU')]
-            if w1 is not None and w2 is not None:
-                check('weight_glu_vs_trig',w1,w2,sid)
-            weight = w1 if w1 is not None else w2
+            weight = number('WTMECPRP' if late else 'WTMEC2YR')
+            weight = None if weight is not None and not math.isfinite(weight) else weight
             weight = 0.0 if weight is not None and abs(weight)<1e-60 else weight
-            check('weight',number('weight_fasting_raw',d),weight,sid)
+            check('weight_mec_raw',number('weight_mec_raw',d),weight,sid)
             cycle_years = 3.2 if late else 2
             pooled_weight = None if weight is None else weight * cycle_years / 7.2
-            check("weight_fasting_7p2", number("weight_fasting_7p2", d), pooled_weight, sid)
+            check("weight_mec_7p2", number("weight_mec_7p2", d), pooled_weight, sid)
+            if weight is not None and weight > 0 and number("RIDSTATR") == 2:
+                stratum, psu = number("SDMVSTRA"), number("SDMVPSU")
+                if stratum is None or psu is None:
+                    raise ValueError(f"SEQN {sid} lacks MEC survey design identifiers.")
+                strata_cycles[stratum].add(cycle)
+                strata_psus[stratum].add(psu)
             age, sex, preg = number('RIDAGEYR'),number('RIAGENDR'),number('RIDEXPRG')
             study = all_required(cmp(age,18), number('RIDSTATR')==2, sbp is not None, dbp is not None,
                         None if weight is None else weight>0, preg!=1)
@@ -317,6 +322,10 @@ def audit(args):
 
     if not ids["master"]:
         raise ValueError("The raw master contains no participant rows.")
+    if any(len(cycles) > 1 for cycles in strata_cycles.values()):
+        raise ValueError("MEC stratum codes overlap across cycles. Verify the pooled design identifiers.")
+    print(f"MEC survey design: {len(strata_cycles)} strata, "
+          f"{sum(map(len, strata_psus.values()))} PSUs, no cross-cycle stratum overlap.")
 
     print(f"Step 2 raw field check: {len(ids['master']):,} rows and {len(raw_columns)} raw columns preserved.")
     for path, flag in ((args.primary, "primary_cohort"), (args.secondary, "secondary_cohort_no_sbp_floor")):
