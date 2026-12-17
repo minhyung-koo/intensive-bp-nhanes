@@ -83,18 +83,22 @@ Each `*_check_*` column reports `passed`, `failed` or `unknown`. A confirmed fai
 
 ## Estimate eligibility and treatment patterns
 
-Run both commands from the repository root after classifying trial eligibility.
+After trial classification, run these commands from the repository root. For the merged CSV route, replace `data/` in the second command with the path to `nhanes_medications_raw.csv`.
 
 ```bash
 python impute.py nhanes_trial_eligibility.csv
+python extend_mi.py data/
 python analyze.py nhanes_trial_eligibility.csv
+python rx_sensitivity.py nhanes_trial_eligibility.csv
 ```
 
-The first script prepares local caches in `work/` for the sensitivity analysis. The second script estimates the primary results from observed data and analyzes each imputed dataset separately. Regenerate the caches whenever the input changes. Use only caches created locally from trusted inputs.
+The first two scripts prepare clinical and extended imputations in `work/`. The third script analyzes the observed data and each imputed dataset. The last script compares treatment definitions using observed data. Regenerate the caches whenever the input changes. Use only caches created locally from trusted inputs.
 
 The primary analysis retains indeterminate eligibility. All 109 nested PSUs contribute to Taylor variance estimates, with zero contributions outside each domain. Coverage gains use paired differences in confirmed eligibility. Relative gains use earlier confirmed coverage as the denominator. Two-sided 95% t intervals use the number of represented PSUs minus the number of represented strata. Sparse domains with no residual degrees of freedom have no interval.
 
-The sensitivity analysis uses 20 independent chains with 10 sweeps each and seeds 20261218–20261237. Predictive mean matching selects one of five donors for sporadically missing clinical inputs. Questionnaire skips, unidentified prescriptions and survey design fields remain unchanged. Each draw recalculates risk, cohort membership and trial status. Rubin's rules combine survey estimates and variances with a small-sample adjustment for degrees of freedom.
+The sensitivity analysis uses 20 independent chains with 10 sweeps each and seeds 20261218–20261237. Predictive mean matching selects one of five donors for sporadically missing clinical inputs. The clinical analysis preserves unidentified prescriptions. An exploratory second step uses five-neighbor donor matching to complete unresolved prescription details, diabetes type and usual source of care (seeds 20262218–20262237). It preserves known medication flags and minimum ingredient counts. Neither approach imputes structural questionnaire skips, omitted criteria or design fields. Recalculate risk, cohort membership and trial status within each dataset. Rubin's rules combine survey estimates and variances with a small-sample adjustment for degrees of freedom.
+
+Medication summaries use prescription ingredient counts. Self-reported hypertension treatment remains an input to the main hypertension definition and risk scores. The exploratory treatment analysis substitutes prescription-based use for this input and recalculates all affected classifications.
 
 ### Output files
 
@@ -103,9 +107,11 @@ The scripts write aggregate CSV files to `results/`. Counts are unweighted. Popu
 | CSV file stems | Contents |
 | --- | --- |
 | `single`, `overlap`, `pattern`, `cumulative`, `gain` | Individual trials, intersections, all 27 patterns, cumulative coverage and gains |
-| `group`, `profile`, `contrast`, `sbp` | Group sizes, characteristics, pooled newly eligible minus G1, and SBP by treatment and agent count |
+| `group`, `profile`, `contrast`, `sbp` | Group sizes, characteristics, pooled newly eligible minus G1, and SBP by prescribed agent count |
 | `reasons` | Observed failures and unknown shares among the 1,320 guideline cohort members in G4. Reasons can overlap. |
 | `missingness`, `mi_trace`, `mi_draws`, `mi_pooled` | Missingness by cycle and population, chain diagnostics, estimates by draw and pooled results |
+| `extended_audit`, `mi_comparison` | Completion checks by draw and eligibility under the observed, clinical and extended analyses |
+| `rx_sensitivity` | Coverage under both treatment definitions and changes in cohort membership |
 | `checks` | Expected and observed values for the analysis checks |
 
 ## Validation

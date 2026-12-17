@@ -155,16 +155,8 @@ def run_one(number):
         d = pd.read_pickle("work/adults.pkl")
         values,mask,trace = complete(d,number)
         r = rederive(d,values,mask)
-        cols = list(values) + ["sbp_mean","dbp_mean","RIDAGEYR","female","RIAGENDR","RIDRETH3",
-                "survey_cycle","SEQN","weight_mec_7p2","psu","strata","primary_cohort",
-                "secondary_cohort","htn_cohort","secondary_sbp_ge120","sequential_group",
-                "newly_eligible","trial_pattern","coverage_s","coverage_se","coverage_all",
-                "gain_esprit","gain_bproad","gain_both","prevent_cvd_10y_pct","frs_10y_pct",
-                "dm_status","t2d_status","egfr_2021","egfr_mdrd","htn_treated","clinical_cvd",
-                "bmi","waist_cm","hba1c_pct","scr_mg_dl","hdl_mg_dl","tc_mg_dl","ckd_proxy",
-                "uacr_mg_g","prior_mi","chd","angina","stroke","hf","current_smoker","sbp_band"]
-        cols += [t+"_status" for t in TRIALS]
-        r.loc[:,r.columns.intersection(cols)].to_pickle(f"work/mi{number:02d}.pkl")
+        # Keep the original clinical draws separate from the extended analysis.
+        values.to_pickle(f"work/clinical{number:02d}.pkl")
         return trace
 
 

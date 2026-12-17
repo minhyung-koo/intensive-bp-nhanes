@@ -87,9 +87,8 @@ def coverage(d,s,rows):
 
 
 def treatment(d):
-    status = arr(d.htn_treated)
-    return {"htn_treated":{"yes":status==1,"no":status==0,"unknown":np.isnan(status)},
-            "agents":{k:d.antihtn_agent_band.eq(k).to_numpy() for k in AGENTS}}
+    # Questionnaire treatment remains an input to cohort and risk definitions.
+    return {"agents":{k:d.antihtn_agent_band.eq(k).to_numpy() for k in AGENTS}}
 
 
 def measures(d):
@@ -288,11 +287,49 @@ def independent(d,s,results):
             count += 1
     check(f"Independent survey estimates and CIs ({count})","max error <1e-8",maxerr,maxerr<1e-8)
 
+def compare_mi(d, design):
+    """Compare identical participants and clinical draws before and after extension."""
+    clinical = pd.read_pickle("work/clinical_only.pkl")
+    rows = []
+    for strategy in ["Observed", "Clinical MI", "Extended MI"]:
+        frames = []
+        for j in range(1,2 if strategy=="Observed" else M+1):
+            if strategy=="Observed":
+                z = d
+            elif strategy=="Clinical MI":
+                z = clinical.loc[j]
+            else:
+                z = pd.read_pickle(f"work/mi{j:02d}.pkl")
+                old = clinical.loc[j]
+                assert not (old.secondary_cohort & ~z.secondary_cohort).any()
+                assert d.statin_use[~old.secondary_cohort & z.secondary_cohort].isna().all()
+            frame = []
+            for pop,field in zip(["adults","htn","guideline"],[None,"htn_cohort","secondary_cohort"]):
+                mask = np.ones(len(d),bool) if not field else z[field].eq(1).to_numpy(bool)
+                for label,y in [("eligible",z.coverage_all.eq(1).fillna(False)),
+                                ("indeterminate",z.coverage_all.isna())]:
+                    info = design.estimate(y.to_numpy(bool),mask)[0]
+                    frame.append(dict(section="cumulative",population=pop,measure="coverage_all",level=label,**info))
+            frames.append(pd.DataFrame(frame))
+        if strategy=="Observed":
+            a=frames[0]
+            for key in ["n_domain","n"]:
+                a[key+"_min"]=a[key+"_max"]=a[key]
+        else:
+            a=pool(frames)
+        a["analysis"]=strategy
+        rows.append(a)
+    cols="analysis population level n_domain_min n_domain_max n_min n_max estimate se lo hi us_estimate us_lo us_hi".split()
+    pd.concat(rows)[cols].to_csv(OUT/"mi_comparison.csv",index=False)
+
+
+
 def main(path):
     f = pd.read_csv(path,low_memory=False,float_precision="round_trip")
     d = f.query("primary_cohort==1").reset_index(drop=True)
     assert d.equals(pd.read_pickle("work/adults.pkl"))
     s = Design(f,d)
+    compare_mi(d,s)
     check("MEC / strata / PSUs / df",(33657,54,109,55),
           (int((f.weight_mec_7p2>0).sum()),len(set(s.h)),s.size,s.df(s.totals(np.ones(len(d))))))
     check("Adults / hypertension / guideline / SBP subset",(19109,9690,2915,2534),
@@ -302,23 +339,26 @@ def main(path):
     independent(d,s,observed)
     profiles = observed.query('section=="profile"')
     check("Profile columns",7,profiles.population.nunique())
-    for k in ["htn_treated","agents","class_count","sbp_band","education","RIDRETH3"]:
+    for k in ["agents","class_count","sbp_band","education","RIDRETH3"]:
         sums = profiles.loc[profiles.measure==k].groupby("population").estimate.sum()
         np.testing.assert_allclose(sums,100)
     counts = observed.query('section=="sbp"').groupby(["population","measure"])
-    check("Within-stratum SBP partitions",63,int((counts.n.sum()==counts.n_valid.first()).sum()))
+    check("Within-stratum SBP partitions",42,int((counts.n.sum()==counts.n_valid.first()).sum()))
     failure = reasons(d,s)
     missing = missingness(d,s)
     check("Missingness cells cross-checked",len(missing),int((missing.n_domain==missing.n_valid).sum()))
     for section,table in observed.groupby("section"):
         table.dropna(axis=1,how="all").to_csv(OUT/(section+".csv"),index=False)
     failure.to_csv(OUT/"reasons.csv",index=False)
+    missing = missing.rename(columns={"imputation_target":"clinical_target"})
+    missing["extension_input"] = missing.variable.isin(["antihtn_n_agents","antihtn_n_classes",
+        "antihtn_use_rx","statin_use","glucose_rx","lipid_rx","incomplete_rx_list","t2d_status","usual_care"]) | missing.variable.str.startswith("antihtn_class_")
     missing.to_csv(OUT/"missingness.csv",index=False)
     frames = []
     trace = pd.read_csv(OUT/"mi_trace.csv")
     x,active = targets(d)
     n_targets = int((x.isna()&active).sum().sum())
-    check("Imputed cells per chain",n_targets,int(trace.query("sweep==1").groupby("imputation").n.sum().min()),
+    check("Clinical imputed cells per chain",n_targets,int(trace.query("sweep==1").groupby("imputation").n.sum().min()),
           trace.groupby(["imputation","sweep"]).n.sum().eq(n_targets).all())
     for i in range(1,M+1):
         draw = pd.read_pickle(f"work/mi{i:02d}.pkl")
