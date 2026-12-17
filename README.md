@@ -1,6 +1,6 @@
 # Intensive blood pressure control in US adults
 
-This code constructs three nested study populations from the National Health and Nutrition Examination Survey (NHANES), 2013 through March 2020. It derives blood pressure, medication, medical history, kidney function and cardiovascular risk variables for subsequent analyses of intensive blood pressure trial eligibility. Trial eligibility is outside the scope of this release.
+This code constructs three nested study populations from the National Health and Nutrition Examination Survey (NHANES), 2013 through March 2020. It assesses eligibility for SPRINT, ESPRIT and BPROAD using available survey measures and calculates how eligibility changes as each trial is added.
 
 ## Reproduce the cohort
 
@@ -38,7 +38,7 @@ The script also accepts a merged CSV with one row per `survey_cycle` and `SEQN`.
 python build_cohort.py nhanes_master.csv nhanes_medications_raw.csv --output nhanes_cohort.csv
 ```
 
-## Interpret the output
+## Interpret the cohort
 
 The CSV retains all 35,706 interviewed participants. The first columns identify the participant and indicate membership in each population. All counts below are unweighted.
 
@@ -57,6 +57,32 @@ Derived binary fields use 1 for yes and 0 for no. Empty fields denote missing va
 - **Risk.** The [Framingham general CVD equation](https://pubmed.ncbi.nlm.nih.gov/18212285/) and [PREVENT base equation](https://pubmed.ncbi.nlm.nih.gov/37947085/) return percentages. PREVENT uses [2021 CKD-EPI creatinine eGFR](https://pubmed.ncbi.nlm.nih.gov/34554658/). Inputs outside the specified ranges remain unchanged and the score is missing. `prevent_status` records the reason.
 - **Survey analysis.** Define the design on all MEC participants with `weight_mec_7p2`, `strata` and `psu` nested within strata. Use the cohort flags for domain estimates. Two-year weights are scaled by 2/7.2 and the combined pre-pandemic weights by 3.2/7.2. See the [NHANES weighting tutorial](https://wwwn.cdc.gov/nchs/nhanes/tutorials/weighting.aspx).
 
+## Assess trial eligibility
+
+After generating the cohort with either input method, run the classification script.
+
+```bash
+python classify_trials.py nhanes_cohort.csv --output nhanes_trial_eligibility.csv
+```
+
+The output retains all participants and adds 72 columns. The script evaluates the 19,109 primary cohort members only. For these adults, each trial status is `1` for eligible, `0` for ineligible or blank for indeterminate. For all other participants, the trial fields remain empty. The analysis uses criteria measurable in NHANES. The `OMITTED` list identifies criteria excluded from the algorithm.
+
+Each `*_check_*` column reports `passed`, `failed` or `unknown`. A confirmed failure determines ineligibility even if another criterion is unknown. When a treatment count is uncertain, the script evaluates all feasible counts starting at the confirmed minimum.
+
+| Sequential group | Definition | Unweighted adults |
+| --- | --- | ---: |
+| G1 | Eligible for SPRINT | 1,417 |
+| G2 | Ineligible for SPRINT and eligible for ESPRIT | 1,211 |
+| G3 | Ineligible for SPRINT and ESPRIT and eligible for BPROAD | 67 |
+| G4 | Ineligible for all three trials | 16,025 |
+| Unassigned | Insufficient information to assign G1–G4 | 389 |
+
+`trial_pattern` lists SPRINT, ESPRIT and BPROAD in that order, with `NA` for indeterminate status. The pooled `newly_eligible` flag requires confirmed SPRINT ineligibility and eligibility for either later trial. A pattern of `0,NA,1` therefore qualifies for this pool and remains unassigned in the sequential groups.
+
+`coverage_s`, `coverage_se` and `coverage_all` indicate eligibility for any trial included at each stage. The `gain_*` columns measure changes in confirmed coverage. They include people whose earlier eligibility was indeterminate and whose later eligibility is confirmed.
+
 ## Validation
 
 The design contains 54 strata and 109 nested primary sampling units. The script compares two variance calculations for population totals and ratios. Independent scalar implementations check the vectorized risk scores to an absolute tolerance of 10⁻⁸ percentage points. The reference dataset contains 11,427 Framingham scores and 10,928 PREVENT scores across all interviewed participants.
+
+The classification script tests blood pressure thresholds, incomplete medication counts, risk factor bounds and all 27 combinations of trial statuses. It reconstructs eligibility from the individual criteria and checks group counts in each study population.
