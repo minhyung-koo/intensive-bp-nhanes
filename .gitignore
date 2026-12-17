@@ -5,3 +5,6 @@ __pycache__/
 *.xpt
 *.XPT
 data/
+work/
+results/
+*.pkl
