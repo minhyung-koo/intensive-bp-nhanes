@@ -314,7 +314,7 @@ def add_clinical(d):
 
 
 # Both scores use 10-year total CVD risk in percentage points.
-def add_risk(d):
+def add_risk(d, *, validate=True):
     cols = """RIDAGEYR tc_mg_dl hdl_mg_dl sbp_mean egfr_2021 dm_status current_smoker
               htn_treated statin_use""".split()
     values = d[cols].to_numpy(float, na_value=np.nan)
@@ -358,7 +358,9 @@ def add_risk(d):
              -.0946348, -.27057, -.078715, -.1637806]
     eta = sex(terms @ men, terms @ women)
     d["prevent_cvd_10y_pct"] = pd.Series(100/(1+np.exp(-eta))).where(d.prevent_status.eq("valid"))
-    verify_scores(d, cols)
+    # Reference counts apply only to the full, observed cohort.
+    if validate:
+        verify_scores(d, cols)
 
 
 def verify_scores(d, cols):
